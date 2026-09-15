@@ -1,6 +1,8 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import Mock
+from types import SimpleNamespace
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -126,6 +128,61 @@ class AutoTraderTests(unittest.TestCase):
             trader._record_exit(self.item, 100000, 1, 100100)
             intraday = trader._intraday("kr")
         self.assertLess(intraday["first_exit_net_pnl"], 0)
+
+    def _entry_trader(self, directory, price=10000):
+        trader = self._trader(directory, price)
+        trader.state["virtual_positions"] = {}
+        trader._entry_delay_active = Mock(return_value=False)
+        trader._entry_window_closed = Mock(return_value=False)
+        trader._intraday_entry_signal = Mock(return_value={"ready": True})
+        trader._screen = Mock(return_value=SimpleNamespace(approved=True))
+        return trader
+
+    def test_single_position_blocks_second_symbol(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trader = self._entry_trader(directory)
+            result = trader._evaluate(self.item, {"kr:OTHER": {"quantity": 1, "average_price": 10000}}, False, True, False)
+            self.assertEqual(result["reason"], "single_position_limit")
+
+    def test_second_entry_requires_positive_completed_first_trade(self):
+        for pnl in (None, 0, -1):
+            with self.subTest(pnl=pnl), tempfile.TemporaryDirectory() as directory:
+                trader = self._entry_trader(directory)
+                trader._intraday("kr").update(entry_count=1, first_exit_net_pnl=pnl)
+                result = trader._evaluate(self.item, {}, False, True, False)
+                self.assertEqual(result["reason"], "first_trade_not_profitable")
+        with tempfile.TemporaryDirectory() as directory:
+            trader = self._entry_trader(directory)
+            trader._intraday("kr").update(entry_count=1, first_exit_net_pnl=100)
+            self.assertEqual(trader._evaluate(self.item, {}, False, True, False)["action"], "buy")
+
+    def test_risk_budget_limits_quantity_and_skips_expensive_share(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trader = self._entry_trader(directory)
+            result = trader._evaluate(self.item, {}, False, True, False)
+            self.assertEqual(result["quantity"], 7)
+            risk = result["quantity"] * result["limit_price"] * result["risk_rate_percent"] / 100
+            self.assertLessEqual(risk, 1000)
+            trader = self._entry_trader(directory, 100000)
+            self.assertEqual(trader._evaluate(self.item, {}, False, True, False)["reason"], "quantity_is_zero")
+
+    def test_remaining_daily_loss_budget_reduces_quantity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trader = self._entry_trader(directory)
+            trader._intraday("kr")["realized_pnl"] = -1200
+            result = trader._evaluate(self.item, {}, False, True, False)
+            self.assertEqual(result["risk_budget"], 300)
+            self.assertEqual(result["quantity"], 2)
+
+    def test_exit_logs_observed_excursions_duration_and_net_pnl(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trader = self._trader(directory, 101.4, peak=2)
+            result = trader.run_once()[0]
+            self.assertEqual(result["peak_profit_percent"], 2)
+            self.assertIn("trough_profit_percent", result)
+            self.assertGreaterEqual(result["holding_minutes"], 0)
+            self.assertIn("execution_slippage_percent", result)
+            self.assertIn("trade_net_pnl", result)
 
 
 if __name__ == "__main__":

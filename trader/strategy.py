@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Dict
@@ -76,12 +77,16 @@ class StrategyConfig:
     fill_timeout_seconds: int
     max_retries: int
     symbols: List[SymbolConfig]
+    max_trade_loss_krw: float = 1000
+    risk_slippage_percent: float = 0.2
 
     @classmethod
     def load(cls, path: Path) -> "StrategyConfig":
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             config = cls(
+                max_trade_loss_krw=float(data.get("max_trade_loss_krw", 1000)),
+                risk_slippage_percent=float(data.get("risk_slippage_percent", 0.2)),
                 execution_mode=str(data.get("execution_mode", "dry_run")),
                 live_markets=[str(x).lower() for x in data.get("live_markets", [])],
                 fast_period=int(data.get("fast_period", 5)), slow_period=int(data.get("slow_period", 20)),
@@ -148,6 +153,9 @@ class StrategyConfig:
         return config
 
     def validate(self) -> None:
+        if not (math.isfinite(self.max_trade_loss_krw) and 0 < self.max_trade_loss_krw <= self.max_daily_loss_krw
+                and math.isfinite(self.risk_slippage_percent) and 0 <= self.risk_slippage_percent <= 5):
+            raise StrategyError("1회 손실 예산과 체결 오차 여유를 확인하세요.")
         if self.execution_mode not in {"dry_run", "live"}:
             raise StrategyError("execution_mode은 dry_run 또는 live여야 합니다.")
         if any(x not in {"kr", "us"} for x in self.live_markets):

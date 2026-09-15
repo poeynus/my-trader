@@ -325,6 +325,7 @@ class AutoTrader:
             profit_percent = (current / average - 1) * 100 if average else 0
             meta = self.state["position_meta"].setdefault(key, {"opened_at": datetime.now(timezone.utc).isoformat(), "peak_profit_percent": profit_percent})
             meta["peak_profit_percent"] = max(float(meta.get("peak_profit_percent", profit_percent)), profit_percent)
+            meta["trough_profit_percent"] = min(float(meta.get("trough_profit_percent", profit_percent)), profit_percent)
             opened_at = datetime.fromisoformat(meta["opened_at"])
             age_minutes = (datetime.now(timezone.utc) - opened_at).total_seconds() / 60
             market_zone = ZoneInfo("Asia/Seoul") if item.market == "kr" else ZoneInfo("America/New_York")
@@ -359,6 +360,9 @@ class AutoTrader:
                 "intraday_momentum_percent": round(float(intraday_signal.get("momentum_percent", 0)), 4),
                 "intraday_sample_count": int(intraday_signal.get("sample_count", 0)),
                 "action": action, "reason": reason, "mode": self.config.mode_for(item.market)}
+        if position:
+            base.update({"peak_profit_percent": meta["peak_profit_percent"],
+                         "trough_profit_percent": meta["trough_profit_percent"], "holding_minutes": age_minutes})
         if action == "hold":
             return base
         if action == "buy":
@@ -368,6 +372,14 @@ class AutoTrader:
             market_entry_limit = self.config.max_daily_entries_kr if item.market == "kr" else self.config.max_daily_entries_us
             if net_realized <= -loss_limit:
                 return {**base, "action": "hold", "reason": "daily_loss_limit"}
+            if item.market == "kr":
+                if any(k.startswith("kr:") and float(v["quantity"]) > 0 for k, v in positions.items()):
+                    return {**base, "action": "hold", "reason": "single_position_limit"}
+                if self.config.mode_for("kr") == "live" and self.client.domestic_open_orders():
+                    return {**base, "action": "hold", "reason": "pending_order_limit"}
+                if int(intraday["entry_count"]) > 0 and (
+                        intraday.get("first_exit_net_pnl") is None or float(intraday["first_exit_net_pnl"]) <= 0):
+                    return {**base, "action": "hold", "reason": "first_trade_not_profitable"}
             if intraday.get("first_exit_net_pnl") is not None and float(intraday["first_exit_net_pnl"]) < 0:
                 return {**base, "action": "hold", "reason": "first_trade_loss_limit"}
             if item.symbol in intraday.get("blocked_symbols", {}):
@@ -396,7 +408,14 @@ class AutoTrader:
             active_limit = self.config.max_active_investment_krw if item.market == "kr" else self.config.max_active_investment_usd
             active_exposure = sum(float(x["quantity"]) * float(x["average_price"])
                                   for k, x in positions.items() if k.startswith(item.market + ":"))
-            quantity = math.floor(min(item.max_position, max(0, active_limit - active_exposure)) / estimated_limit_price)
+            budget = min(item.max_position, max(0, active_limit - active_exposure))
+            if item.market == "kr":
+                risk_budget = min(self.config.max_trade_loss_krw, max(0, loss_limit + net_realized))
+                risk_rate = (self.config.stop_loss_percent + 2 * self.config.estimated_commission_percent_kr
+                             + self.config.estimated_sell_cost_percent_kr + self.config.risk_slippage_percent) / 100
+                budget = min(budget, risk_budget / risk_rate)
+                base.update({"risk_budget": risk_budget, "risk_rate_percent": risk_rate * 100})
+            quantity = math.floor(budget / estimated_limit_price)
         else:
             quantity = int(float(position["quantity"]))
         if quantity < 1:
@@ -420,16 +439,24 @@ class AutoTrader:
         filled = quantity if mode == "dry_run" else int(order_result.get("filled_quantity", 0))
         if action == "buy" and filled > 0:
             self._intraday(item.market)["entry_count"] = int(self._intraday(item.market)["entry_count"]) + 1
-            self.state["position_meta"][key] = {"opened_at": datetime.now(timezone.utc).isoformat(), "peak_profit_percent": 0.0}
+            self.state["position_meta"][key] = {"opened_at": datetime.now(timezone.utc).isoformat(), "peak_profit_percent": 0.0, "trough_profit_percent": 0.0}
             if mode == "live":
                 positions[key] = {"quantity": filled, "average_price": float(order_result.get("average_price") or limit_price)}
         if action == "sell" and filled > 0:
             exit_price = limit_price if mode == "dry_run" else float(order_result.get("average_price") or limit_price)
-            self._record_exit(item, float(position["average_price"]), filled, exit_price)
+            average_price = float(position["average_price"])
+            commission = self.config.estimated_commission_percent_kr if item.market == "kr" else self.config.estimated_commission_percent_us
+            sell_cost = self.config.estimated_sell_cost_percent_kr if item.market == "kr" else self.config.estimated_sell_cost_percent_us
+            base.update({"execution_slippage_percent": (exit_price / current - 1) * 100,
+                         "trade_net_pnl": (exit_price - average_price) * filled -
+                         (average_price * commission + exit_price * (commission + sell_cost)) * filled / 100})
+            self._record_exit(item, average_price, filled, exit_price)
             if filled >= quantity:
                 self.state["position_meta"].pop(key, None)
                 if mode == "live":
                     positions.pop(key, None)
+            elif mode == "live":
+                positions[key]["quantity"] = quantity - filled
         self.state["last_actions"][key] = [action, reason, datetime.now(timezone.utc).isoformat()]
         self._save_state()
         return {**base, "quantity": quantity, "limit_price": limit_price, "order": order_result}

@@ -43,7 +43,13 @@ class ExecutionManager:
         # 이 값은 장중 누적 매수액이 아니라 동시에 보유할 수 있는 원가 한도다.
         # 매도가 체결되어 잔고에서 빠지면 그만큼 다음 진입에 다시 사용할 수 있다.
         limit = self.config.max_active_investment_krw if market == "kr" else self.config.max_active_investment_usd
-        remaining_budget = limit - self._active_exposure(market)
+        exposure = self._active_exposure(market)
+        if market == "kr":
+            if exposure > 0:
+                raise SafetyError("동시 투자 한도: 국내는 한 종목만 보유할 수 있습니다.")
+            if self.client.domestic_open_orders():
+                raise SafetyError("미체결 주문이 있어 신규 매수를 중단합니다.")
+        remaining_budget = limit - exposure
         quantity = min(quantity, int(remaining_budget // price))
         if quantity < 1:
             raise SafetyError("동시 투자 한도를 모두 사용했거나 남은 한도가 1주 매수금액보다 적습니다.")
@@ -87,6 +93,9 @@ class ExecutionManager:
                 current_price = market_price * (1 + buffer if side == "buy" else 1 - buffer)
                 current_price = (round_domestic_order_price(current_price, side, str(quote.get("rprs_mrkt_kor_name") or "KOSPI"))
                                  if item.market == "kr" else round(current_price, 2))
+                if side == "buy":
+                    # 최초 수량의 손실 예산을 지키도록 재주문에서 가격을 올리지 않는다.
+                    current_price = min(current_price, price)
         avg = sum(x["filled"] * x["average_price"] for x in attempts) / filled_total if filled_total else 0
         return {"order_number": last_order, "requested_quantity": quantity, "filled_quantity": filled_total,
                 "remaining_quantity": quantity - filled_total, "average_price": avg, "attempts": attempts}
