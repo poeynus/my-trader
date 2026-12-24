@@ -26,11 +26,7 @@
 
 Python 3.9 이상만 있으면 외부 패키지 없이 실행됩니다.
 
-```bash
-cp .env.example .env
-```
-
-발급받은 실전투자 앱키, 앱시크릿과 계좌번호를 `.env`에 입력합니다. `.env`와 토큰 캐시는 Git에서 제외됩니다. 조회만 할 때는 `KIS_ENABLE_REAL_TRADING=false`를 유지하세요.
+인증과 계좌 설정은 로컬 환경에서 별도로 관리합니다. 조회만 할 때는 실전 주문 잠금을 유지하세요.
 
 ```bash
 python3 main.py config-check
@@ -61,13 +57,7 @@ python3 main.py cancel us 1234567890 1 --symbol AAPL --exchange NASDAQ --confirm
 
 ## 실전 주문 잠금
 
-주문과 취소는 `.env`에서 잠금을 풀고 각 명령에 `--confirm`을 넣어야 합니다.
-
-```dotenv
-KIS_ENABLE_REAL_TRADING=true
-```
-
-처음에는 작은 주문 한도로 시작하세요. 주문 한도는 `KIS_MAX_ORDER_KRW`, `KIS_MAX_ORDER_USD`로 조정할 수 있습니다.
+실전 주문과 취소에는 별도의 실전 주문 잠금 해제와 각 명령의 명시적 확인이 필요합니다. 처음에는 작은 주문 한도로 시작하세요.
 
 ## 자동매매
 
@@ -79,7 +69,7 @@ python3 main.py auto loop --interval 300
 ```
 
 기본 `dry_run`은 실제 주문 없이 `.trader-state.json`에 가상 보유 상태를 저장합니다. 거래 판단 로그는 `logs/trades/YYYY-MM-DD-kr.jsonl`과 `YYYY-MM-DD-us.jsonl`에 시장 거래일별로 기록됩니다. 기존 `trades.jsonl`은 과거 로그로 유지됩니다.
-API 요청은 호출 제한을 피하기 위해 기본 1초 간격으로 실행되며 `.env`의 `KIS_MIN_REQUEST_INTERVAL`로 조정할 수 있습니다.
+API 요청은 호출 제한을 피하도록 간격을 두어 실행합니다.
 
 - `fast_period`, `slow_period`: 진입·청산 이동평균
 - `take_profit_percent`: 평균 매수가 대비 익절률(기본 2.5%)
@@ -99,7 +89,7 @@ API 요청은 호출 제한을 피하기 위해 기본 1초 간격으로 실행�
 - `intraday_entry_lookback_seconds`, `intraday_entry_min_samples`, `intraday_entry_momentum_percent`: 장중 가격 표본 구간·최소 개수·매수 모멘텀 기준
 - `estimated_commission_percent_*`, `estimated_sell_cost_percent_*`: 일간 보고서의 예상 비용 후 순손익 계산 비율
 
-긴급 중지는 프로젝트 루트에 `STOP_TRADING` 파일을 만들면 됩니다. 시장별 실전 자동주문은 전략의 `live_markets`에 대상 시장을 넣고, `.env`의 `KIS_ENABLE_REAL_TRADING`을 `true`로 바꾼 뒤 실행 시 `--confirm-live`까지 지정해야 합니다.
+긴급 중지는 프로젝트 루트에 `STOP_TRADING` 파일을 만들면 됩니다. 시장별 실전 자동주문에는 대상 시장의 허용 설정, 실전 주문 잠금 해제 및 실행 시 명시적인 확인이 모두 필요합니다.
 
 보유 후 익절·손절은 REST 폴링 대신 WebSocket 실시간 체결가의 매수 1호가를 사용합니다.
 
